@@ -40,3 +40,10 @@ Pages → Deploy from a branch → `main` → `/ (root)`**.
 ## Licence
 
 MIT with Commons Clause. Copyright (c) 2026 Siddhant Neekhra. See [LICENSE.md](LICENSE.md).
+
+## What changed in 1.1
+
+Two new tabs. **JWT** decodes header and payload (base64url, UTF-8) and reports the algorithm,
+whether the token has expired, how long is left, and whether it is unsigned (`alg: none`) —
+with the reminder that nothing is verified. **Time** converts Unix seconds or milliseconds, or
+any date string, into Unix seconds, ISO 8601, local time and a relative phrase.

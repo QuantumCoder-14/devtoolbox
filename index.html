@@ -78,6 +78,8 @@
   <button role="tab" id="t-b64" aria-selected="false" aria-controls="p-b64">Base64</button>
   <button role="tab" id="t-url" aria-selected="false" aria-controls="p-url">URL</button>
   <button role="tab" id="t-hash" aria-selected="false" aria-controls="p-hash">Hash</button>
+  <button role="tab" id="t-jwt" aria-selected="false" aria-controls="p-jwt">JWT</button>
+  <button role="tab" id="t-time" aria-selected="false" aria-controls="p-time">Time</button>
 </nav>
 
 <main class="wrap">
@@ -160,6 +162,36 @@
     <div class="field"><label>SHA-1</label><div class="hashout" id="h1">—</div></div>
     <div class="field"><label>SHA-512</label><div class="hashout" id="h512">—</div></div>
     <div class="status" id="hash-status"></div>
+  </section>
+
+  <section class="pane" id="p-jwt" role="tabpanel" aria-labelledby="t-jwt">
+    <div class="field">
+      <label for="jwt-in">Token</label>
+      <textarea id="jwt-in" spellcheck="false" style="min-height:120px" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."></textarea>
+    </div>
+    <div class="row">
+      <button class="act primary" id="jwt-go">Decode</button>
+      <span class="meta">Header and payload only. Nothing is verified and the signature is not checked.</span>
+    </div>
+    <div class="field"><label>Header</label><pre class="hashout" id="jwt-header">—</pre></div>
+    <div class="field"><label>Payload</label><pre class="hashout" id="jwt-payload">—</pre></div>
+    <div class="status" id="jwt-status"></div>
+  </section>
+
+  <section class="pane" id="p-time" role="tabpanel" aria-labelledby="t-time">
+    <div class="field">
+      <label for="time-in">Unix seconds, milliseconds, or a date</label>
+      <input type="text" id="time-in" spellcheck="false" placeholder="1700000000">
+    </div>
+    <div class="row">
+      <button class="act primary" id="time-go">Convert</button>
+      <span class="meta">Uses this device's clock and timezone.</span>
+    </div>
+    <div class="field"><label>Unix seconds</label><div class="hashout" id="time-unix">—</div></div>
+    <div class="field"><label>ISO 8601 (UTC)</label><div class="hashout" id="time-iso">—</div></div>
+    <div class="field"><label>Local</label><div class="hashout" id="time-local">—</div></div>
+    <div class="field"><label>Relative</label><div class="hashout" id="time-rel">—</div></div>
+    <div class="status" id="time-status"></div>
   </section>
 
 </main>
@@ -259,13 +291,95 @@
       return b.toString(16).padStart(2, '0');
     }).join('');
   }
+
+  // ---------- JWT ----------
+  function base64UrlToBytes(text) {
+    var clean = String(text || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (clean.length % 4) clean += '=';
+    var binary = atob(clean);
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function decodeJwt(token, nowSeconds) {
+    var parts = String(token || '').trim().split('.');
+    if (parts.length !== 3) return { ok: false, reason: 'A JWT has three parts separated by dots.' };
+    if (!parts[0] || !parts[1]) return { ok: false, reason: 'The header or payload is empty.' };
+
+    var decoder = new TextDecoder('utf-8');
+    var header, payload;
+    try {
+      header = JSON.parse(decoder.decode(base64UrlToBytes(parts[0])));
+      payload = JSON.parse(decoder.decode(base64UrlToBytes(parts[1])));
+    } catch (err) {
+      return { ok: false, reason: 'The header or payload is not valid base64url JSON.' };
+    }
+    if (typeof header !== 'object' || header === null) return { ok: false, reason: 'The header is not a JSON object.' };
+
+    var now = typeof nowSeconds === 'number' ? nowSeconds : Math.floor(Date.now() / 1000);
+    var exp = typeof payload.exp === 'number' ? payload.exp : null;
+    var nbf = typeof payload.nbf === 'number' ? payload.nbf : null;
+    var iat = typeof payload.iat === 'number' ? payload.iat : null;
+
+    return {
+      ok: true,
+      header: header, payload: payload,
+      algorithm: header.alg || '(none)',
+      signature: parts[2] || '',
+      hasSignature: parts[2].length > 0,
+      expired: exp !== null && exp < now,
+      expiresInSeconds: exp !== null ? exp - now : null,
+      notYetValid: nbf !== null && nbf > now,
+      issuedAt: iat,
+      claims: Object.keys(payload).length
+    };
+  }
+
+  // ---------- Unix time ----------
+  function parseTime(input) {
+    var text = String(input || '').trim();
+    if (!text) return { ok: false, reason: 'Nothing entered.' };
+
+    if (/^-?\d+(\.\d+)?$/.test(text)) {
+      var n = Number(text);
+      // 13-digit numbers are milliseconds; 10-digit are seconds
+      var ms = Math.abs(n) >= 1e12 ? n : n * 1000;
+      var d = new Date(ms);
+      if (isNaN(d.getTime())) return { ok: false, reason: 'Not a valid timestamp.' };
+      return { ok: true, kind: Math.abs(n) >= 1e12 ? 'milliseconds' : 'seconds',
+               date: d, unixSeconds: Math.floor(ms / 1000) };
+    }
+
+    var parsed = new Date(text);
+    if (isNaN(parsed.getTime())) return { ok: false, reason: 'Not a date this browser understands.' };
+    return { ok: true, kind: 'date string', date: parsed, unixSeconds: Math.floor(parsed.getTime() / 1000) };
+  }
+
+  function relativeTime(date, nowMs) {
+    var now = typeof nowMs === 'number' ? nowMs : Date.now();
+    var diff = date.getTime() - now;
+    var future = diff > 0;
+    var abs = Math.abs(diff);
+    var units = [['year', 31536000000], ['month', 2592000000], ['day', 86400000],
+                 ['hour', 3600000], ['minute', 60000], ['second', 1000]];
+    for (var i = 0; i < units.length; i++) {
+      var value = Math.floor(abs / units[i][1]);
+      if (value >= 1) {
+        var label = units[i][0] + (value === 1 ? '' : 's');
+        return future ? 'in ' + value + ' ' + label : value + ' ' + label + ' ago';
+      }
+    }
+    return 'now';
+  }
   // CORE>>
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = { parseJson: parseJson, formatJson: formatJson, minifyJson: minifyJson,
       jsonStats: jsonStats, encodeBase64: encodeBase64, decodeBase64: decodeBase64,
       isProbablyBase64: isProbablyBase64, encodeUrlComponent: encodeUrlComponent,
-      decodeUrlComponent: decodeUrlComponent, encodeUri: encodeUri };
+      decodeUrlComponent: decodeUrlComponent, encodeUri: encodeUri,
+      decodeJwt: decodeJwt, parseTime: parseTime, relativeTime: relativeTime, base64UrlToBytes: base64UrlToBytes };
   }
 
   /* ================= UI ================= */
@@ -282,7 +396,7 @@
     return (n / 1048576).toFixed(1) + ' MB';
   }
 
-  var tabs = [['t-json','p-json'],['t-b64','p-b64'],['t-url','p-url'],['t-hash','p-hash']];
+  var tabs = [['t-json','p-json'],['t-b64','p-b64'],['t-url','p-url'],['t-hash','p-hash'],['t-jwt','p-jwt'],['t-time','p-time']];
   tabs.forEach(function (pair) {
     $(pair[0]).addEventListener('click', function () {
       tabs.forEach(function (other) {
@@ -382,6 +496,43 @@
       });
     });
     say($('hash-status'), 'Hashed ' + text.length + ' characters', 'ok');
+  });
+
+  // JWT
+  $('jwt-go').addEventListener('click', function () {
+    var result = decodeJwt($('jwt-in').value);
+    if (!result.ok) {
+      say($('jwt-status'), result.reason, 'err');
+      $('jwt-header').textContent = '—';
+      $('jwt-payload').textContent = '—';
+      return;
+    }
+    $('jwt-header').textContent = JSON.stringify(result.header, null, 2);
+    $('jwt-payload').textContent = JSON.stringify(result.payload, null, 2);
+
+    var notes = ['alg ' + result.algorithm];
+    if (result.expiresInSeconds !== null) {
+      if (result.expired) notes.push('EXPIRED');
+      else notes.push('expires in ' + Math.max(1, Math.round(result.expiresInSeconds / 60)) + ' min');
+    }
+    if (result.notYetValid) notes.push('not valid yet');
+    if (!result.hasSignature) notes.push('no signature');
+    say($('jwt-status'), notes.join('  ·  '), (result.expired || !result.hasSignature) ? 'err' : 'ok');
+  });
+
+  // Time
+  $('time-go').addEventListener('click', function () {
+    var result = parseTime($('time-in').value);
+    if (!result.ok) {
+      say($('time-status'), result.reason, 'err');
+      ['time-unix', 'time-iso', 'time-local', 'time-rel'].forEach(function (id) { $(id).textContent = '—'; });
+      return;
+    }
+    $('time-unix').textContent = String(result.unixSeconds);
+    $('time-iso').textContent = result.date.toISOString();
+    $('time-local').textContent = result.date.toLocaleString();
+    $('time-rel').textContent = relativeTime(result.date);
+    say($('time-status'), 'read as ' + result.kind, 'ok');
   });
 })();
 </script>
